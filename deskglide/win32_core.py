@@ -255,9 +255,16 @@ def mouse_click(
     clicks: int = 1,
     glide_ms: int = 120,
     step_hook: Callable[[int, int], None] | None = None,
+    restore_cursor: bool = False,
 ) -> tuple[int, int]:
+    orig_pos = get_cursor_pos() if restore_cursor else None
     if x is not None and y is not None:
-        glide_cursor(x, y, duration_ms=glide_ms, step_hook=step_hook)
+        if restore_cursor or glide_ms <= 0:
+            move_cursor_instant(x, y)
+            if step_hook:
+                step_hook(x, y)
+        else:
+            glide_cursor(x, y, duration_ms=glide_ms, step_hook=step_hook)
     cx, cy = get_cursor_pos()
 
     btn = button.lower()
@@ -268,27 +275,46 @@ def mouse_click(
     else:
         down_flag, up_flag = MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP
 
-    for idx in range(max(1, clicks)):
-        _send_inputs(
-            [
-                INPUT(type=INPUT_MOUSE, union=_INPUTunion(mi=MOUSEINPUT(0, 0, 0, down_flag, 0, 0))),
-                INPUT(type=INPUT_MOUSE, union=_INPUTunion(mi=MOUSEINPUT(0, 0, 0, up_flag, 0, 0))),
-            ]
-        )
-        if idx + 1 < clicks:
-            time.sleep(0.06)
+    try:
+        for idx in range(max(1, clicks)):
+            _send_inputs(
+                [
+                    INPUT(type=INPUT_MOUSE, union=_INPUTunion(mi=MOUSEINPUT(0, 0, 0, down_flag, 0, 0))),
+                    INPUT(type=INPUT_MOUSE, union=_INPUTunion(mi=MOUSEINPUT(0, 0, 0, up_flag, 0, 0))),
+                ]
+            )
+            if idx + 1 < clicks:
+                time.sleep(0.06)
+        if restore_cursor:
+            time.sleep(0.015)
+    finally:
+        if orig_pos is not None:
+            move_cursor_instant(orig_pos[0], orig_pos[1])
     return cx, cy
 
 
-def mouse_scroll(delta_clicks: int, horizontal: bool = False, x: int | None = None, y: int | None = None) -> None:
+def mouse_scroll(
+    delta_clicks: int,
+    horizontal: bool = False,
+    x: int | None = None,
+    y: int | None = None,
+    restore_cursor: bool = False,
+) -> None:
     """Scrolls mouse wheel (`delta_clicks > 0` = up/right, `< 0` = down/left)."""
-    if x is not None and y is not None:
-        move_cursor_instant(x, y)
-    flag = MOUSEEVENTF_HWHEEL if horizontal else MOUSEEVENTF_WHEEL
-    wheel_amount = int(delta_clicks * 120)
-    # mouseData is DWORD (unsigned 32-bit wrapping signed delta)
-    masked = wheel_amount & 0xFFFFFFFF
-    _send_inputs([INPUT(type=INPUT_MOUSE, union=_INPUTunion(mi=MOUSEINPUT(0, 0, masked, flag, 0, 0)))])
+    orig_pos = get_cursor_pos() if (restore_cursor and x is not None and y is not None) else None
+    try:
+        if x is not None and y is not None:
+            move_cursor_instant(x, y)
+        flag = MOUSEEVENTF_HWHEEL if horizontal else MOUSEEVENTF_WHEEL
+        wheel_amount = int(delta_clicks * 120)
+        # mouseData is DWORD (unsigned 32-bit wrapping signed delta)
+        masked = wheel_amount & 0xFFFFFFFF
+        _send_inputs([INPUT(type=INPUT_MOUSE, union=_INPUTunion(mi=MOUSEINPUT(0, 0, masked, flag, 0, 0)))])
+        if orig_pos is not None:
+            time.sleep(0.015)
+    finally:
+        if orig_pos is not None:
+            move_cursor_instant(orig_pos[0], orig_pos[1])
 
 
 def type_unicode_text(text: str, press_enter: bool = False, interval_ms: int = 4) -> int:
@@ -450,6 +476,56 @@ def focus_window(hwnd: int | None = None, title_query: str | None = None) -> dic
     user32.SetForegroundWindow(h)
     time.sleep(0.08)
     return find_window(hwnd=h) or target
+
+
+def get_window_rect(hwnd: int) -> dict[str, int] | None:
+    """Returns the visible bounding rect of a window (DWM extended frame bounds if available)."""
+    if not hwnd or not user32.IsWindow(hwnd):
+        return None
+    rc = RECT()
+    try:
+        dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
+        DWMWA_EXTENDED_FRAME_BOUNDS = 9
+        hr = dwmapi.DwmGetWindowAttribute(
+            wintypes.HWND(hwnd),
+            wintypes.DWORD(DWMWA_EXTENDED_FRAME_BOUNDS),
+            ctypes.byref(rc),
+            ctypes.sizeof(rc),
+        )
+        if hr == 0 and (rc.right - rc.left) > 4 and (rc.bottom - rc.top) > 4:
+            return {
+                "x": int(rc.left),
+                "y": int(rc.top),
+                "width": int(rc.right - rc.left),
+                "height": int(rc.bottom - rc.top),
+            }
+    except Exception:
+        pass
+    if user32.GetWindowRect(hwnd, ctypes.byref(rc)):
+        w = int(rc.right - rc.left)
+        h = int(rc.bottom - rc.top)
+        if w > 4 and h > 4:
+            return {"x": int(rc.left), "y": int(rc.top), "width": w, "height": h}
+    return None
+
+
+def get_window_from_point(x: int, y: int) -> dict | None:
+    """Finds the top-level visible window under screen coordinate (x, y)."""
+    hwnd = user32.WindowFromPoint(POINT(int(x), int(y)))
+    if not hwnd:
+        return None
+    GA_ROOT = 2
+    root_hwnd = user32.GetAncestor(hwnd, GA_ROOT) or hwnd
+    win = find_window(hwnd=int(root_hwnd))
+    if win:
+        rect = get_window_rect(int(root_hwnd))
+        if rect:
+            win["rect"] = rect
+        return win
+    rect = get_window_rect(int(root_hwnd))
+    if not rect:
+        return None
+    return {"hwnd": int(root_hwnd), "title": "", "rect": rect}
 
 
 def background_post_click(hwnd: int, screen_x: int, screen_y: int, button: str = "left") -> dict:

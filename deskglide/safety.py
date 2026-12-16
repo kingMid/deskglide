@@ -169,6 +169,38 @@ class SafetyGuard:
 
         return _hook
 
+    def wait_and_check_takeover(
+        self,
+        duration_ms: int,
+        expected_user_pos: tuple[int, int] | None = None,
+        step_interval_ms: int = 16,
+    ) -> None:
+        """
+        Waits during a virtual AI cursor glide while checking:
+        1) Whether Double-Esc or the HUD interrupt button tripped halt state;
+        2) Whether the human moved their physical mouse > threshold away from expected_user_pos.
+        """
+        self.ensure_not_halted()
+        if duration_ms <= 0:
+            return
+        deadline = time.monotonic() + (duration_ms / 1000.0)
+        interval_s = max(0.008, step_interval_ms / 1000.0)
+        while True:
+            self.ensure_not_halted()
+            if expected_user_pos is not None:
+                actual_x, actual_y = get_cursor_pos()
+                dist = ((actual_x - expected_user_pos[0]) ** 2 + (actual_y - expected_user_pos[1]) ** 2) ** 0.5
+                if dist > self.mouse_override_px:
+                    self.trip_halt(
+                        "human_mouse_takeover",
+                        f"检测到用户物理移动鼠标接管控制权（偏移 {dist:.0f}px），已自动中止自动化操作。",
+                    )
+                    raise HumanTakeoverError("Human mouse takeover detected; automation aborted immediately.")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(interval_s, remaining))
+
 
 def assess_action_risk(
     action_type: str,

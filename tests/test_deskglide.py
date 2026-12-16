@@ -12,8 +12,10 @@ import time
 import unittest
 
 from deskglide.controller import DeskGlideController
+from deskglide.hud import HUD_STATE_FILE, _trip_interrupt_button_halt, stop_hud
 from deskglide.mcp_server import DeskGlideMCPServer
 from deskglide.safety import HumanTakeoverError, SafetyGuard, assess_action_risk
+from deskglide.win32_core import get_cursor_pos, move_cursor_instant
 
 
 class TestDeskGlideSafetyAndMCP(unittest.TestCase):
@@ -83,6 +85,15 @@ class TestDeskGlideSafetyAndMCP(unittest.TestCase):
         self.assertFalse(payload["ok"])
         self.assertTrue(payload["requires_approval"])
         self.assertTrue(payload["approval_token"].startswith("approve_"))
+
+    def test_interrupt_button_halts_virtual_glide(self) -> None:
+        _trip_interrupt_button_halt()
+        st = self.guard.get_status()
+        self.assertTrue(st["halted"])
+        self.assertEqual(st["reason"], "user_interrupt_button")
+        with self.assertRaises(HumanTakeoverError):
+            self.guard.wait_and_check_takeover(100)
+        self.guard.reset_halt()
 
 
 class TestDeskGlideLiveWindowsGUI(unittest.TestCase):
@@ -173,14 +184,30 @@ root.mainloop()
                         btn_y = win["rect"]["y"] + sr["y"] + sr["height"] // 2
                         break
 
+            # Place user's physical cursor away from the target window and verify virtual mouse preserves it
+            user_orig = (60, 60)
+            move_cursor_instant(*user_orig)
+            time.sleep(0.05)
+
             ctrl.click(x=btn_x, y=btn_y, show_hud=True)
             time.sleep(0.35)
+
+            after_pos = get_cursor_pos()
+            self.assertLessEqual(abs(after_pos[0] - user_orig[0]), 2)
+            self.assertLessEqual(abs(after_pos[1] - user_orig[1]), 2)
+
+            self.assertTrue(HUD_STATE_FILE.is_file(), "HUD takeover state file was not written")
+            hud_state = json.loads(HUD_STATE_FILE.read_text(encoding="utf-8"))
+            self.assertEqual(hud_state["status"], "active")
+            self.assertIn("region", hud_state)
+            self.assertGreater(hud_state["region"]["width"], 100)
 
             self.assertTrue(state_out.is_file(), "Target GUI button click did not trigger callback!")
             recorded = json.loads(state_out.read_text(encoding="utf-8"))
             self.assertGreaterEqual(recorded["clicks"], 1)
             self.assertIn("桌面滑翔", recorded["text"])
         finally:
+            stop_hud()
             proc.terminate()
             try:
                 proc.wait(timeout=3)
