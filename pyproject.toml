@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "deskglide"
+version = "0.1.0"
+description = "Interruptible Windows Computer-Use MCP Server & CLI with UIA perception, Set-of-Marks screenshots, local OCR, visual HUD preview, background window actions, and instant human takeover."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "kingMid" }]
+dependencies = [
+  "Pillow>=10.0.0",
+]
+
+[project.scripts]
+deskglide = "deskglide.cli:main"
+deskglide-mcp = "deskglide.mcp_server:main"
+
+[tool.setuptools.packages.find]
+include = ["deskglide*"]
